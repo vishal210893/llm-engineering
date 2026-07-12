@@ -1,3 +1,4 @@
+import os
 import networkx as nx
 import matplotlib.pyplot as plt
 from typing import List, Dict
@@ -7,10 +8,12 @@ from dotenv import load_dotenv
 
 load_dotenv(override=True)
 
+OLLAMA_BASE_URL = "http://localhost:11434/v1"
+
 
 class TokenPredictor:
     def __init__(self, model_name: str):
-        self.client = OpenAI()
+        self.client = OpenAI(base_url=OLLAMA_BASE_URL, api_key="ollama")
         self.messages = []
         self.predictions = []
         self.model_name = model_name
@@ -24,37 +27,38 @@ class TokenPredictor:
             model=self.model_name,
             messages=[{"role": "user", "content": prompt}],
             max_tokens=max_tokens,
-            temperature=0,  # Use temperature 0 for deterministic output
+            temperature=0,
             logprobs=True,
-            seed=42,
-            top_logprobs=3,  # Get top 3 token predictions
-            stream=True,  # Stream the response
+            top_logprobs=3,
         )
 
         predictions = []
-        for chunk in response:
-            if chunk.choices[0].delta.content:
-                token = chunk.choices[0].delta.content
-                logprobs = chunk.choices[0].logprobs.content[0].top_logprobs
-                logprob_dict = {item.token: item.logprob for item in logprobs}
+        logprobs_data = response.choices[0].logprobs
+        if not logprobs_data or not logprobs_data.content:
+            return predictions
 
-                # Get top predicted token and probability
-                top_token = token
-                top_prob = logprob_dict[token]
+        for entry in logprobs_data.content:
+            token = entry.token
+            if token.startswith("<|") and token.endswith("|>"):
+                continue
 
-                # Get alternative predictions
-                alternatives = []
-                for alt_token, alt_prob in logprob_dict.items():
-                    if alt_token != token:
-                        alternatives.append((alt_token, math.exp(alt_prob)))
-                alternatives.sort(key=lambda x: x[1], reverse=True)
+            top_prob = entry.logprob
 
-                prediction = {
-                    "token": top_token,
-                    "probability": math.exp(top_prob),
-                    "alternatives": alternatives[:2],  # Keep top 2 alternatives
-                }
-                predictions.append(prediction)
+            alternatives = []
+            for alt in entry.top_logprobs:
+                if alt.token != token and not (
+                    alt.token.startswith("<|") and alt.token.endswith("|>")
+                ):
+                    alternatives.append((alt.token, math.exp(alt.logprob)))
+            alternatives.sort(key=lambda x: x[1], reverse=True)
+
+            prediction = {
+                "token": token,
+                "probability": math.exp(top_prob),
+                "alternatives": alternatives[:2],
+            }
+            predictions.append(prediction)
+
 
         return predictions
 
@@ -84,7 +88,7 @@ def create_token_graph(model_name: str, predictions: List[Dict]) -> nx.DiGraph:
             G.add_edge(f"t{i - 1}", token_id)
 
     # Then add alternative nodes with a different y-position
-    last_id = None
+    last_id = f"t{len(predictions) - 1}" if predictions else "START"
     for i, pred in enumerate(predictions):
         parent_token = "START" if i == 0 else f"t{i - 1}"
 
